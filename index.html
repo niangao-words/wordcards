@@ -88,6 +88,11 @@ button{font-family:inherit;color:inherit;border:0;background:none;cursor:pointer
   position:absolute;top:8px;left:8px;width:22px;height:22px;border-radius:50%;
   background:rgba(255,255,255,.92);color:#8FA096;font-size:14px;line-height:20px;text-align:center;
 }
+.bank .more{
+  display:block;text-align:center;font-size:11.5px;font-weight:700;color:var(--orange);
+  background:rgba(242,106,33,.07);border-top:1px solid #F6EADF;padding:5px 0 6px;
+}
+.bank .more:active{background:rgba(242,106,33,.14)}
 .bank-add{
   border:2.5px dashed #C9D8C3;background:rgba(255,255,255,.55);box-shadow:none;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
@@ -404,8 +409,8 @@ button{font-family:inherit;color:inherit;border:0;background:none;cursor:pointer
 <!-- ============ 新增题库 ============ -->
 <div class="modal" id="modal">
   <div class="modal-card">
-    <h3>新增题库</h3>
-    <p class="modal-tip">一次可以选多张单词卡截图，每张截图就是一张卡。单词会自动识别，识别不准直接在框里改；留空的截图不会进入出题。</p>
+    <h3 id="modal-title">新增题库</h3>
+    <p class="modal-tip" id="modal-tip">一次可以选多张单词卡截图，每张截图就是一张卡。单词会自动识别，识别不准直接在框里改；留空的截图不会进入出题。</p>
     <label class="file-btn">
       <svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
       选择截图（可多选）
@@ -764,10 +769,16 @@ function renderBanks(){
       '<div class="bank-info"><b>' + escapeHTML(b.name) + '</b>' +
       '<span>' + usableOf(b) + ' 张 · 已掌握 ' + masteredCount(b) + '</span></div>' +
       '<i class="tick"><svg viewBox="0 0 24 24"><path d="M5 13l4.5 4.5L19 7"/></svg></i>' +
-      (b.uploaded ? '<i class="del" data-del="' + b.id + '" role="button" aria-label="删除题库">×</i>' : '');
+      (b.uploaded ? '<i class="del" data-del="' + b.id + '" role="button" aria-label="删除题库">×</i>' : '') +
+      (b.uploaded ? '<i class="more" data-add="' + b.id + '" role="button">＋ 加卡</i>' : '');
     el.addEventListener("click", function(ev){
       const t = ev.target;
       if(t && t.getAttribute && t.getAttribute("data-del")){ ev.stopPropagation(); return; }
+      if(t && t.getAttribute && t.getAttribute("data-add")){
+        ev.stopPropagation();
+        openModal(t.getAttribute("data-add"));
+        return;
+      }
       toggle(b.id);
     });
     box.appendChild(el);
@@ -778,7 +789,7 @@ function renderBanks(){
   add.className = "bank bank-add";
   add.innerHTML = '<span class="plus"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>' +
     '<b>新增题库</b><span>上传单词卡截图</span>';
-  add.addEventListener("click", openModal);
+  add.addEventListener("click", function(){ openModal(); });
   box.appendChild(add);
 
   const delEls = box.querySelectorAll(".del");
@@ -1318,7 +1329,15 @@ function hydrateUploads(){
   Promise.all(jobs).then(function(){ renderBanks(); });
 }
 
-function openModal(){
+let upTarget = null;   /* null=新建题库；否则=往这个题库里加卡 */
+
+function openModal(target){
+  upTarget = target || null;
+  const tb = upTarget ? bankOf(upTarget) : null;
+  $("#modal-title").textContent = tb ? ("给「" + tb.name + "」加卡") : "新增题库";
+  $("#modal-tip").textContent = tb
+    ? "选这一套剩下还没加的单词卡截图，会自动接在后面。已经有的词会自动跳过；留空的截图不进题库。"
+    : "一次可以选多张单词卡截图，每张截图就是一张卡。单词会自动识别，识别不准直接在框里改；留空的截图不会进入出题。";
   $("#modal").classList.add("on");
   upCards = [];
   ocrRunning = false;          /* 上次如果卡住，这里放行，避免新选的图一直排队 */
@@ -1331,7 +1350,7 @@ function openModal(){
   $("#up-save").textContent = "保存题库";
   $("#file").value = "";
 }
-function closeModal(){ $("#modal").classList.remove("on"); }
+function closeModal(){ $("#modal").classList.remove("on"); upTarget = null; }
 
 function fileURL(file){
   try{ return URL.createObjectURL(file); }catch(e){ return ""; }
@@ -1532,9 +1551,14 @@ function paintCard(card){
 
 function updateSaveState(){
   const n = upCards.filter(function(c){ return (c.en || "").trim(); }).length;
+  const need = upTarget ? 1 : 4;
   const btn = $("#up-save");
-  btn.disabled = n < 4;
-  btn.textContent = n >= 4 ? ("保存题库 · " + n + " 张卡") : ("还需 " + (4 - n) + " 个单词");
+  btn.disabled = n < need;
+  if(n >= need){
+    btn.textContent = (upTarget ? "加入题库 · " : "保存题库 · ") + n + " 张卡";
+  }else{
+    btn.textContent = "还需 " + (need - n) + " 个单词";
+  }
 }
 
 function processQueue(){
@@ -1606,8 +1630,54 @@ function addFiles(files){
   processQueue();
 }
 
+/* 往已有题库里追加卡片：新图存 IDB，元数据写回同一条 localStorage 记录 */
+function appendToBank(keep){
+  const b = bankOf(upTarget);
+  if(!b) return;
+  const exist = {};
+  b.words.forEach(function(w){ if(w.en) exist[w.en.toLowerCase()] = 1; });
+  const add = [], seen = {};
+  keep.forEach(function(c){
+    const en = (c.en || "").trim();
+    const k = en.toLowerCase();
+    if(!en || exist[k] || seen[k]) return;
+    seen[k] = 1;
+    add.push(c);
+  });
+  if(!add.length){
+    alert("这些词题库里都已经有了，没有新增。");
+    return;
+  }
+  const base = b.words.length;
+  const jobs = [], meta = [];
+  add.forEach(function(c, i){
+    const key = b.id + "/" + (base + i);
+    meta.push({en: (c.en || "").trim(), zh: "", tag: "", img: "idb:" + key});
+    jobs.push(c.blob ? idbPut(key, c.blob).catch(function(){}) : Promise.resolve());
+  });
+  Promise.all(jobs).then(function(){
+    let rec = null;
+    try{ rec = JSON.parse(localStorage.getItem(K_BANK + b.id) || "null"); }catch(e){}
+    if(!rec) return;
+    rec.words = (rec.words || []).concat(meta);
+    try{
+      localStorage.setItem(K_BANK + b.id, JSON.stringify(rec));
+    }catch(e){
+      alert("浏览器本地空间不足，先删掉旧题库再试。");
+      return;
+    }
+    add.forEach(function(c){
+      b.words.push({en: (c.en || "").trim(), zh: "", tag: "", img: c.blob ? URL.createObjectURL(c.blob) : ""});
+    });
+    save();
+    closeModal();
+    renderBanks();
+  });
+}
+
 function saveBank(){
   const keep = upCards.filter(function(c){ return (c.en || "").trim(); });
+  if(upTarget){ appendToBank(keep); return; }
   if(keep.length < 4){
     alert("至少要有 4 张带单词的卡才能出题。把识别错的改一改，或者在空白框里补上单词。");
     return;
