@@ -1157,7 +1157,7 @@ const IDB_NAME = "wc-images";
 const IDB_STORE = "blobs";
 let _idb = null;
 let upCards = [];        // {file, url, blob, en, zh, state, input, st}
-let ocrWorker = null, ocrPromise = null, ocrQueue = [], ocrRunning = false;
+let ocrWorker = null, ocrPromise = null, ocrQueue = [], ocrRunning = false, ocrDead = false;
 
 function idb(){
   if(_idb) return _idb;
@@ -1222,6 +1222,7 @@ function hydrateUploads(){
 function openModal(){
   $("#modal").classList.add("on");
   upCards = [];
+  ocrRunning = false;          /* 上次如果卡住，这里放行，避免新选的图一直排队 */
   $("#up-grid").innerHTML = "";
   $("#up-grid").classList.remove("on");
   $("#up-name").textContent = "还没有选择截图";
@@ -1324,27 +1325,60 @@ function labelCanvas(img){
   return c;
 }
 
-function ensureTesseract(){
-  if(window.Tesseract) return Promise.resolve(window.Tesseract);
-  if(ocrPromise) return ocrPromise;
-  ocrPromise = new Promise(function(res, rej){
+/* 识别引擎：优先用站点自带的文件（国内不再卡 CDN，断网也能用），失败才退回国外 CDN */
+const OCR_SELF = { workerPath: "ocr/worker.min.js", corePath: "ocr/", langPath: "ocr/lang" };
+const OCR_CDN = {
+  workerPath: "https://fastly.jsdelivr.net/npm/tesseract.js@5.1.0/dist/worker.min.js",
+  corePath: "https://fastly.jsdelivr.net/npm/tesseract.js-core@5.1.0/",
+  langPath: "https://tessdata.projectnaptha.com/4.0.0"
+};
+let ocrLibPromise = null, ocrWorkerPromise = null;
+
+function withTimeout(p, ms){
+  return new Promise(function(res, rej){
+    let done = false;
+    const t = setTimeout(function(){ if(!done){ done = true; rej(new Error("timeout")); } }, ms);
+    p.then(function(v){ if(!done){ done = true; clearTimeout(t); res(v); } },
+           function(e){ if(!done){ done = true; clearTimeout(t); rej(e); } });
+  });
+}
+function noteUp(t){ const el = $("#up-name"); if(el) el.textContent = t; }
+
+function loadScript(src){
+  return new Promise(function(res, rej){
     const s = document.createElement("script");
-    s.src = "https://fastly.jsdelivr.net/npm/tesseract.js@5.1.0/dist/tesseract.min.js";
-    s.onload = function(){ window.Tesseract ? res(window.Tesseract) : rej(new Error("ocr")); };
+    s.src = src;
+    s.onload = function(){ window.Tesseract ? res(window.Tesseract) : rej(new Error("ocr-lib")); };
     s.onerror = function(){ rej(new Error("network")); };
     document.head.appendChild(s);
   });
-  return ocrPromise;
+}
+function ensureTesseract(){
+  if(window.Tesseract) return Promise.resolve(window.Tesseract);
+  if(ocrLibPromise) return ocrLibPromise;
+  ocrLibPromise = withTimeout(loadScript("ocr/tesseract.min.js"), 15000)
+    .catch(function(){ return withTimeout(loadScript(OCR_CDN.workerPath.replace("worker.min.js", "tesseract.min.js")), 20000); })
+    .catch(function(e){ ocrLibPromise = null; throw e; });
+  return ocrLibPromise;
 }
 function getWorker(){
   if(ocrWorker) return Promise.resolve(ocrWorker);
-  return ensureTesseract().then(function(T){
-    return T.createWorker("eng", 1, {
-      workerPath: "https://fastly.jsdelivr.net/npm/tesseract.js@5.1.0/dist/worker.min.js",
-      corePath: "https://fastly.jsdelivr.net/npm/tesseract.js-core@5.1.0/",
-      langPath: "https://tessdata.projectnaptha.com/4.0.0"
-    }).then(function(w){ ocrWorker = w; return w; });
-  });
+  if(ocrWorkerPromise) return ocrWorkerPromise;
+  ocrWorkerPromise = ensureTesseract().then(function(T){
+    function attempt(i){
+      if(i >= 2) throw new Error("ocr-unavailable");
+      return withTimeout(T.createWorker("eng", 1, i === 0 ? OCR_SELF : OCR_CDN), 30000)
+        .then(function(w){ ocrWorker = w; return w; })
+        .catch(function(){
+          if(i === 0) noteUp("自带引擎没启动，正在换备用服务器…");
+          return attempt(i + 1);
+        });
+    }
+    if(!ocrWorker) noteUp("第一次识别要先下载识别引擎（约 18MB），稍等半分钟…");
+    return attempt(0);
+  }).then(function(w){ ocrWorkerPromise = null; return w; },
+          function(e){ ocrWorkerPromise = null; throw e; });
+  return ocrWorkerPromise;
 }
 
 function cleanWord(t){
@@ -1422,34 +1456,39 @@ function processQueue(){
     setProgress(done, total);
 
     const img = new Image();
+    let finished = false;
+    function finish(){
+      if(finished) return;
+      finished = true;
+      clearTimeout(watch);
+      if(card.state === "run") card.state = "err";
+      paintCard(card);
+      updateSaveState();
+      setProgress(done + 1, total);
+      step();
+    }
+    /* 单张卡最多等 60 秒，卡住就跳过，不让整队停在“排队” */
+    const watch = setTimeout(function(){ finish(); }, 60000);
+
     img.onload = function(){
       const jobs = [
         compressCard(img).then(function(b){ card.blob = b; }).catch(function(){}),
-        getWorker().then(function(w){
+        ocrDead ? Promise.resolve() : getWorker().then(function(w){
           return w.recognize(labelCanvas(img)).then(function(r){
             const t = cleanWord(r && r.data ? r.data.text : "");
-            if(t){ card.en = t; card.state = "done"; }
+            if(t){ card.en = t; card.state = "done"; ocrDead = false; paintCard(card); }
             else { card.state = "err"; }
           });
         }).catch(function(){
+          ocrDead = true;
           card.state = "err";
-          $("#up-name").textContent = "识别引擎没加载成功（需要联网），单词请手动填";
+          noteUp("识别引擎没打开，单词请直接在框里手填（不影响出题）");
         })
       ];
-      Promise.all(jobs).then(function(){
-        if(card.state === "run") card.state = "err";
-        paintCard(card);
-        updateSaveState();
-        setProgress(done + 1, total);
-        step();
-      });
+      Promise.all(jobs).then(finish);
     };
-    img.onerror = function(){
-      card.state = "err";
-      paintCard(card);
-      step();
-    };
-    img.src = card.url;
+    img.onerror = function(){ card.state = "err"; finish(); };
+    if(card.url) img.src = card.url; else finish();
   })();
 }
 
