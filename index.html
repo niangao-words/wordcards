@@ -1326,7 +1326,8 @@ function labelCanvas(img){
 }
 
 /* 识别引擎：优先用站点自带的文件（国内不再卡 CDN，断网也能用），失败才退回国外 CDN */
-const OCR_SELF = { workerPath: "ocr/worker.min.js", corePath: "ocr/", langPath: "ocr/lang" };
+const OCR_BASE = new URL("ocr/", location.href).href;
+const OCR_SELF = { workerPath: OCR_BASE + "worker.min.js", corePath: OCR_BASE, langPath: OCR_BASE + "lang" };
 const OCR_CDN = {
   workerPath: "https://fastly.jsdelivr.net/npm/tesseract.js@5.1.0/dist/worker.min.js",
   corePath: "https://fastly.jsdelivr.net/npm/tesseract.js-core@5.1.0/",
@@ -1356,7 +1357,7 @@ function loadScript(src){
 function ensureTesseract(){
   if(window.Tesseract) return Promise.resolve(window.Tesseract);
   if(ocrLibPromise) return ocrLibPromise;
-  ocrLibPromise = withTimeout(loadScript("ocr/tesseract.min.js"), 15000)
+  ocrLibPromise = withTimeout(loadScript(OCR_BASE + "tesseract.min.js"), 15000)
     .catch(function(){ return withTimeout(loadScript(OCR_CDN.workerPath.replace("worker.min.js", "tesseract.min.js")), 20000); })
     .catch(function(e){ ocrLibPromise = null; throw e; });
   return ocrLibPromise;
