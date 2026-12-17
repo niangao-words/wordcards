@@ -137,6 +137,15 @@ button{font-family:inherit;color:inherit;border:0;background:none;cursor:pointer
 .wcnt{font-size:12px;color:var(--berry);font-weight:700;background:var(--berry-bg);border-radius:9px;padding:4px 8px;flex:0 0 auto}
 .wrong-empty{text-align:center;color:var(--ink-2);font-size:13px;line-height:1.8;padding:36px 12px}
 .wrong-empty b{display:block;font-size:15px;color:var(--ink);margin-bottom:6px}
+/* 单词表 */
+.chips{display:flex;gap:7px;flex-wrap:wrap;margin:8px 2px 10px}
+.chip{font-size:12.5px;font-weight:600;color:var(--ink-2);background:#fff;border-radius:11px;padding:7px 11px;box-shadow:0 2px 0 rgba(34,49,58,.05)}
+.chip.on{color:#fff;background:var(--orange);box-shadow:0 3px 0 rgba(242,106,33,.28)}
+.wcnt.new{color:#67786E;background:#EDF2EA}
+.wcnt.ok{color:#2F7D4E;background:#E5F6EB}
+.wcnt.mid{color:#8A6A12;background:#FBF2D9}
+.wrow.playable{cursor:pointer}
+.wrow.playable:active{transform:scale(.995)}
 
 /* ===== 答题 ===== */
 .qtop{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -284,6 +293,10 @@ button{font-family:inherit;color:inherit;border:0;background:none;cursor:pointer
         <svg viewBox="0 0 24 24"><path d="M12 3.5 21 19H3L12 3.5Z"/><path d="M12 10v4"/><path d="M12 16.5v.5"/></svg>
         错题本 <b id="wrong-count">0</b>
       </button>
+      <button class="tool" id="btn-words">
+        <svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h9"/></svg>
+        单词表 <b id="words-count">0</b>
+      </button>
       <button class="tool" id="btn-all">全选</button>
     </div>
 
@@ -309,6 +322,21 @@ button{font-family:inherit;color:inherit;border:0;background:none;cursor:pointer
     <div class="wrong-list" id="wrong-list"></div>
     <button class="cta" id="btn-wrong-start">练这些错题</button>
     <button class="cta ghost" id="btn-wrong-clear">清空错题本</button>
+  </section>
+
+  <!-- ============ 单词表 ============ -->
+  <section class="view" id="v-words">
+    <div class="qtop">
+      <button class="icon" id="btn-words-back" aria-label="返回题库">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <div class="qcount"><b id="words-num">0</b> 个词</div>
+      <span style="width:40px;flex:0 0 auto"></span>
+    </div>
+    <p class="wrong-tip" id="words-tip"></p>
+    <div class="chips" id="words-chips"></div>
+    <div class="wrong-list" id="words-list"></div>
+    <p class="wrong-tip" style="text-align:center;margin-top:10px">点任意一个词可以听发音</p>
   </section>
 
   <!-- ============ 答题页 ============ -->
@@ -764,6 +792,7 @@ function renderBanks(){
   const pool = poolOf();
   $("#pick-count").textContent = String(selected.length);
   $("#pick-cards").textContent = String(pool.length);
+  const wc = $("#words-count"); if(wc) wc.textContent = String(pool.length);
   $("#btn-start").disabled = pool.length < 4;
   $("#btn-start").textContent = pool.length < 4
     ? "至少选一个题库（≥4 张卡）"
@@ -982,12 +1011,82 @@ function renderWrong(){
 }
 
 function go(view){
-  ["banks", "quiz", "summary", "wrong"].forEach(function(v){
+  ["banks", "quiz", "summary", "wrong", "words"].forEach(function(v){
     $("#v-" + v).classList.toggle("on", v === view);
   });
   window.scrollTo(0, 0);
   if(view === "banks") renderBanks();
   if(view === "wrong") renderWrong();
+  if(view === "words") renderWords();
+}
+
+let wBank = "__all", wOnly = false;
+
+function openWords(){ wBank = "__all"; wOnly = false; go("words"); }
+
+function wordsScope(){
+  if(wBank === "__all") return poolOf();
+  const b = bankOf(wBank);
+  if(!b) return [];
+  return b.words.filter(function(w){ return !!w.en; }).map(function(w){
+    return {uid: uid(b.id, w.en), en: w.en, zh: w.zh || "", img: w.img, bank: b.id};
+  });
+}
+
+function wordState(p){
+  if(!p || !p.seen) return {k: "new", t: "没学过"};
+  if(p.wrong > 0 && p.rs < 2) return {k: "bad", t: "错 " + p.wrong + " 次"};
+  if(p.m >= 0.85) return {k: "ok", t: "已掌握"};
+  return {k: "mid", t: "在学"};
+}
+
+function renderWords(){
+  const chips = $("#words-chips");
+  chips.innerHTML = "";
+  function chip(label, on, fn){
+    const c = document.createElement("button");
+    c.type = "button";
+    c.className = "chip" + (on ? " on" : "");
+    c.textContent = label;
+    c.addEventListener("click", fn);
+    chips.appendChild(c);
+  }
+  chip("已选全部", wBank === "__all", function(){ wBank = "__all"; renderWords(); });
+  selected.forEach(function(id){
+    const b = bankOf(id);
+    if(b) chip(b.name, wBank === id, function(){ wBank = id; renderWords(); });
+  });
+  chip(wOnly ? "只看没掌握 ✓" : "只看没掌握", wOnly, function(){ wOnly = !wOnly; renderWords(); });
+
+  const all = wordsScope();
+  let okN = 0;
+  all.forEach(function(w){ const p = prog[w.uid]; if(p && p.seen && p.m >= 0.85) okN++; });
+  const list = wOnly ? all.filter(function(w){
+    const p = prog[w.uid];
+    if(!p || !p.seen) return true;
+    return p.m < 0.85 || (p.wrong > 0 && p.rs < 2);
+  }) : all;
+
+  $("#words-num").textContent = String(list.length);
+  $("#words-tip").textContent = "共 " + all.length + " 个词 · 已掌握 " + okN + " 个 · 其余 " + (all.length - okN) + " 个还在学";
+
+  const box = $("#words-list");
+  box.innerHTML = "";
+  if(!list.length){
+    box.innerHTML = '<div class="wrong-empty"><b>这里还没有词</b>先在题库页选上题库，<br>或者关掉「只看没掌握」再看</div>';
+    return;
+  }
+  list.forEach(function(w){
+    const st = wordState(prog[w.uid]);
+    const row = document.createElement("div");
+    row.className = "wrow playable";
+    row.innerHTML =
+      '<div class="wthumb"><img src="' + w.img + '" alt=""></div>' +
+      '<div class="wmeta"><b>' + escapeHTML(w.en) + '</b><span>' + escapeHTML(w.zh || "—") + '</span></div>' +
+      '<div class="wcnt ' + st.k + '">' + st.t + '</div>';
+    row.addEventListener("click", function(){ speak(w.en, 0.8); });
+    box.appendChild(row);
+  });
 }
 
 function newRound(customPool, mode){
@@ -1580,6 +1679,8 @@ function bind(){
     go("banks");
   });
   $("#btn-sound").addEventListener("click", function(){ setSound(!soundOn); });
+  $("#btn-words").addEventListener("click", openWords);
+  $("#btn-words-back").addEventListener("click", function(){ go("banks"); });
   $("#btn-all").addEventListener("click", function(){
     if(selected.length === banks.length) selected = [];
     else selected = banks.map(function(b){ return b.id; });
