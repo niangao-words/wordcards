@@ -1,5 +1,5 @@
 /* 单词卡闯关 · 离线缓存 */
-const V = "wc-v6";
+const V = "wc-v7";
 const CORE = ["./", "./index.html", "./manifest.webmanifest",
   "./icon-152.png", "./icon-180.png", "./icon-192.png", "./icon-512.png"];
 const IMGS = [
@@ -507,15 +507,24 @@ const IMGS = [
 self.addEventListener("install", function(e){
   e.waitUntil((async function(){
     const c = await caches.open(V);
+    /* 只预装页面骨架，500 张卡图留到后台慢慢来，避免一开始就抢带宽 */
     await Promise.all(CORE.map(function(u){ return c.add(new Request(u, {cache:"reload"})).catch(function(){}); }));
-    for(let i = 0; i < IMGS.length; i += 40){
-      await Promise.all(IMGS.slice(i, i + 40).map(function(u){
-        return c.add(new Request(u, {cache:"reload"})).catch(function(){});
-      }));
-    }
     self.skipWaiting();
   })());
 });
+
+/* 空闲时补齐全部卡图：已经缓存过的跳过，每次 6 张，随时可被打断 */
+async function warmImages(){
+  const c = await caches.open(V);
+  for(let i = 0; i < IMGS.length; i += 6){
+    await Promise.all(IMGS.slice(i, i + 6).map(function(u){
+      return c.match(u).then(function(hit){
+        if(hit) return null;
+        return c.add(new Request(u, {cache:"reload"})).catch(function(){});
+      }).catch(function(){});
+    }));
+  }
+}
 
 self.addEventListener("activate", function(e){
   e.waitUntil((async function(){
@@ -523,6 +532,12 @@ self.addEventListener("activate", function(e){
     await Promise.all(keys.filter(function(k){ return k !== V; }).map(function(k){ return caches.delete(k); }));
     self.clients.claim();
   })());
+  /* 装好 45 秒之后再开始补图，先把前几轮玩顺畅 */
+  setTimeout(function(){ warmImages(); }, 45000);
+});
+
+self.addEventListener("message", function(e){
+  if(e.data && e.data.type === "warm") warmImages();
 });
 
 self.addEventListener("fetch", function(e){
