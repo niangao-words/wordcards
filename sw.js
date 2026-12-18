@@ -1,5 +1,5 @@
 /* 单词卡闯关 · 离线缓存 */
-const V = "wc-v5";
+const V = "wc-v6";
 const CORE = ["./", "./index.html", "./manifest.webmanifest",
   "./icon-152.png", "./icon-180.png", "./icon-192.png", "./icon-512.png"];
 const IMGS = [
