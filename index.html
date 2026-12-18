@@ -1119,11 +1119,40 @@ function newRound(customPool, mode){
   R.mode = mode || "all";
   const src = (customPool && customPool.length) ? customPool : R.pool;
   R.queue = pickRound(src);
+  /* 一轮开始就把 10 题的选项都定下来，顺手把图片预取到本地缓存，答题时才不会等图 */
+  R.opts = R.queue.map(function(w){ return buildOptions(w, R.pool); });
+  warmImages(R.opts);
   R.idx = 0; R.right = 0; R.got = []; R.answered = false;
   $("#q-total").textContent = String(R.queue.length);
   paintBasket();
   go("quiz");
   renderQuestion();
+}
+
+/* 预取图片：4 条通道并行走，避免同时开几十个请求拖慢当前题 */
+function warmImages(sets){
+  const seen = {}, list = [];
+  sets.forEach(function(set){
+    set.forEach(function(o){
+      if(!o || !o.img || seen[o.img]) return;
+      seen[o.img] = 1;
+      list.push(o.img);
+    });
+  });
+  let lane = 0;
+  function run(){
+    if(lane >= list.length) return;
+    const src = list[lane++];
+    const im = new Image();
+    let done = false;
+    const fin = function(){ if(done) return; done = true; setTimeout(run, 30); };
+    im.onload = fin;
+    im.onerror = fin;
+    im.decoding = "async";
+    im.src = src;
+    if(lane < 4) run();
+  }
+  run();
 }
 
 function playCurrent(){
@@ -1144,7 +1173,7 @@ function renderQuestion(){
   $("#listen-txt").textContent = "听一听，选出这张卡片";
   $("#listen-sub").textContent = "点喇叭可以再听一遍";
 
-  const opts = buildOptions(w, R.pool);
+  const opts = (R.opts && R.opts[R.idx]) || buildOptions(w, R.pool);
   const box = $("#options");
   box.innerHTML = "";
   opts.forEach(function(o, i){
@@ -1153,7 +1182,7 @@ function renderQuestion(){
     b.className = "opt";
     b.dataset.id = o.uid;
     b.dataset.k = String(i + 1);
-    b.innerHTML = '<img src="' + o.img + '" alt="">';
+    b.innerHTML = '<img src="' + o.img + '" alt="" decoding="async">';
     b.addEventListener("click", function(){ answer(b, o); });
     box.appendChild(b);
   });
