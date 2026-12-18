@@ -150,6 +150,8 @@ button{font-family:inherit;color:inherit;border:0;background:none;cursor:pointer
 .wcnt.ok{color:#2F7D4E;background:#E5F6EB}
 .wcnt.mid{color:#8A6A12;background:#FBF2D9}
 .wrow.playable{cursor:pointer}
+.wbar{display:block;height:3px;border-radius:3px;background:#EDF2EA;margin-top:6px;overflow:hidden}
+.wbar b{display:block;height:100%;background:var(--green);border-radius:3px;transition:width .2s ease}
 .wrow.playable:active{transform:scale(.995)}
 
 /* ===== 答题 ===== */
@@ -1045,10 +1047,11 @@ function wordsScope(){
 }
 
 function wordState(p){
-  if(!p || !p.seen) return {k: "new", t: "没学过"};
-  if(p.wrong > 0 && p.rs < 2) return {k: "bad", t: "错 " + p.wrong + " 次"};
-  if(p.m >= 0.85) return {k: "ok", t: "已掌握"};
-  return {k: "mid", t: "在学"};
+  const pct = p && p.seen ? Math.round((p.m || 0) * 100) : 0;   /* 掌握进度 */
+  if(!p || !p.seen) return {k: "new", t: "0%", pct: 0};
+  if(p.wrong > 0 && p.rs < 2) return {k: "bad", t: pct + "%", pct: pct};
+  if(p.m >= 0.85) return {k: "ok", t: pct + "%", pct: pct};
+  return {k: "mid", t: pct + "%", pct: pct};
 }
 
 function renderWords(){
@@ -1070,8 +1073,15 @@ function renderWords(){
   chip(wOnly ? "只看没掌握 ✓" : "只看没掌握", wOnly, function(){ wOnly = !wOnly; renderWords(); });
 
   const all = wordsScope();
-  let okN = 0;
-  all.forEach(function(w){ const p = prog[w.uid]; if(p && p.seen && p.m >= 0.85) okN++; });
+  let okN = 0, sum = 0;
+  all.forEach(function(w){
+    const p = prog[w.uid];
+    if(p && p.seen){
+      sum += (p.m || 0);
+      if(p.m >= 0.85) okN++;
+    }
+  });
+  const avg = all.length ? Math.round(sum / all.length * 100) : 0;
   const list = wOnly ? all.filter(function(w){
     const p = prog[w.uid];
     if(!p || !p.seen) return true;
@@ -1079,7 +1089,7 @@ function renderWords(){
   }) : all;
 
   $("#words-num").textContent = String(list.length);
-  $("#words-tip").textContent = "共 " + all.length + " 个词 · 已掌握 " + okN + " 个 · 其余 " + (all.length - okN) + " 个还在学";
+  $("#words-tip").textContent = "共 " + all.length + " 个词 · 已掌握 " + okN + " 个 · 平均进度 " + avg + "%";
 
   const box = $("#words-list");
   box.innerHTML = "";
@@ -1088,12 +1098,15 @@ function renderWords(){
     return;
   }
   list.forEach(function(w){
-    const st = wordState(prog[w.uid]);
+    const p = prog[w.uid];
+    const st = wordState(p);
+    const sub = escapeHTML(w.zh || "—") + (p && p.wrong > 0 && p.rs < 2 ? " · 错 " + p.wrong + " 次" : "");
     const row = document.createElement("div");
     row.className = "wrow playable";
     row.innerHTML =
       '<div class="wthumb"><img src="' + w.img + '" alt=""></div>' +
-      '<div class="wmeta"><b>' + escapeHTML(w.en) + '</b><span>' + escapeHTML(w.zh || "—") + '</span></div>' +
+      '<div class="wmeta"><b>' + escapeHTML(w.en) + '</b><span>' + sub + '</span>' +
+      '<i class="wbar"><b style="width:' + st.pct + '%"></b></i></div>' +
       '<div class="wcnt ' + st.k + '">' + st.t + '</div>';
     row.addEventListener("click", function(){ speak(w.en, 0.8); });
     box.appendChild(row);
